@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Distress Monitor — Computer Vision Scanner</title>
+  <meta name="description" content="Computer vision facial expression, movement scanner, and distress dataset recorder.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Libre+Caslon+Text:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/dashboard.css">
+</head>
+<body class="obsidian-body">
+
+  <!-- Studio Header -->
+  <header class="studio-header">
+    <div class="brand-pod">
+      <div class="brand-monogram">DM</div>
+      <div class="brand-copy">
+        <h1 class="brand-title">Distress Monitor</h1>
+        <p class="brand-spec">FACIAL EXPRESSION &amp; MOVEMENT SCANNER &bull; DISTRESS MONITOR</p>
+      </div>
+    </div>
+
+    <div class="header-pills">
+      <div class="pill-chip">
+        <span class="pill-dot" id="dot-face-status"></span>
+        <span class="pill-key">FACE SCAN</span>
+        <span class="pill-val font-mono" id="val-face-status">SEARCHING</span>
+      </div>
+      <div class="pill-chip">
+        <span class="pill-dot" id="dot-rec-status"></span>
+        <span class="pill-key">DATASET</span>
+        <span class="pill-val font-mono" id="val-rec-status">IDLE</span>
+      </div>
+      <div class="pill-chip clock-pill font-mono" id="hud-clock">00:00:00</div>
+    </div>
+  </header>
+
+  <!-- Main Bento Grid -->
+  <main class="cockpit-grid">
+
+    <!-- LEFT PRIMARY COLUMN (7 cols): Scanner Video + Expression Features -->
+    <section class="cockpit-primary">
+
+      <!-- Pod 1: Live Facial Expression & Temple Scanner -->
+      <div class="bento-pod scanner-pod">
+        <div class="pod-header">
+          <div class="pod-title-group">
+            <span class="pod-badge">Computer Vision &amp; ROI Telemetry</span>
+            <h2 class="pod-heading">Expression &amp; Temple Movement Scanner</h2>
+          </div>
+          <div class="header-action-group">
+            <button class="pill-btn font-mono" id="btn-reset-cal" title="Recalibrate open-eye &amp; temple baseline">RECALIBRATE</button>
+            <button class="pill-btn maximize-btn font-mono" id="btn-maximize-stream" title="Maximize scanner stream">MAXIMIZE</button>
+          </div>
+        </div>
+
+        <div class="video-frame-container">
+          <img src="/video_feed/subject" alt="Subject Expression & Temple Feed" class="feed-img" id="img-subject-stream">
+          <button class="theater-exit-btn font-mono" id="btn-exit-theater" title="Exit maximize (Esc)">EXIT</button>
+
+          <div class="hud-topbar">
+            <span class="hud-live-dot"></span>
+            <span class="hud-subtext font-mono">
+              GAZE: <em class="hud-em" id="hud-gaze-text">CENTER</em>
+              &nbsp;|&nbsp; BLINK RATE: <em class="hud-em" id="hud-blink-rate">0 /MIN</em>
+            </span>
+          </div>
+        </div>
+
+        <!-- Real-Time Extracted Feature Metrics Grid -->
+        <div class="feature-metrics-grid">
+          <div class="metric-tile">
+            <span class="metric-label font-mono">TEMPLE MOTION</span>
+            <span class="metric-val font-mono" id="val-temple-motion">0.00</span>
+            <span class="metric-sub font-mono" id="val-temple-lr">L 0.00 / R 0.00</span>
+          </div>
+          <div class="metric-tile">
+            <span class="metric-label font-mono">BROW FURROW</span>
+            <span class="metric-val font-mono" id="val-brow-furrow">0.00</span>
+            <span class="metric-sub font-mono">Glabella crease</span>
+          </div>
+          <div class="metric-tile">
+            <span class="metric-label font-mono">MOUTH WIDTH</span>
+            <span class="metric-val font-mono" id="val-mouth-width">0.00</span>
+            <span class="metric-sub font-mono" id="val-mouth-asym">Asym 0.00</span>
+          </div>
+          <div class="metric-tile">
+            <span class="metric-label font-mono">EYE / BLINK</span>
+            <span class="metric-val font-mono" id="val-eye-state">OPEN</span>
+            <span class="metric-sub font-mono" id="val-eye-dur">0.00s</span>
+          </div>
+          <div class="metric-tile">
+            <span class="metric-label font-mono">HEAD TILT</span>
+            <span class="metric-val font-mono" id="val-head-tilt">0.0°</span>
+            <span class="metric-sub font-mono">Pose roll</span>
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- RIGHT SECONDARY COLUMN (5 cols): Distress Dataset Recorder -->
+    <section class="cockpit-secondary">
+
+      <!-- Pod 2: Distress Training Dataset Recorder -->
+      <div class="bento-pod recorder-pod">
+        <div class="pod-header">
+          <div class="pod-title-group">
+            <span class="pod-badge">ML Training Data Capture</span>
+            <h2 class="pod-heading">Distress Dataset Recorder (CSV)</h2>
+          </div>
+          <div class="header-action-group">
+            <span class="pill-tag font-mono" id="rec-sample-tag">0 SAMPLES</span>
+            <button class="pill-btn font-mono" id="btn-toggle-rec">START RECORDING</button>
+          </div>
+        </div>
+
+        <div class="recorder-controls">
+          <div class="label-pills" id="label-pills">
+            <button class="label-chip active font-mono" data-label="calm">calm</button>
+            <button class="label-chip font-mono" data-label="mild_distress">mild_distress</button>
+            <button class="label-chip font-mono" data-label="high_distress">high_distress</button>
+            <button class="label-chip font-mono" data-label="pain_grimace">pain_grimace</button>
+          </div>
+          <div class="custom-label-row">
+            <input type="text" id="input-custom-label" class="obsidian-input font-mono" placeholder="Custom label (e.g. restlessness)">
+            <button class="pill-btn font-mono" id="btn-apply-label">SET LABEL</button>
+          </div>
+        </div>
+
+        <div class="recorder-files-strip font-mono" id="rec-files-strip">
+          <span class="rec-status-msg" id="rec-status-msg">Ready to record facial expression &amp; movement features into ./data/</span>
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <script src="/static/js/dashboard.js"></script>
+</body>
+</html>
