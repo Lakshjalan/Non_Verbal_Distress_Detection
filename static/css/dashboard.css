@@ -112,6 +112,7 @@ body.obsidian-body {
 .pill-btn { cursor: pointer; transition: all 0.16s; }
 .pill-btn:hover { background: var(--surface-bright); border-color: var(--primary); color: var(--primary); }
 .pill-btn.active-danger { background: rgba(248, 113, 113, 0.16); border-color: #f87171; color: #fca5a5; }
+.pill-btn.active-online { background: rgba(74, 222, 128, 0.16); border-color: var(--success); color: var(--success); }
 
 /* Scanner Video */
 .video-frame-container {
@@ -180,3 +181,33 @@ body.stream-maximized .theater-exit-btn { display: inline-flex; }
   background: var(--surface-container-lowest); border: 1px solid var(--outline-variant);
   font-size: 0.68rem; color: var(--on-surface-variant); display: flex; flex-direction: column; gap: 6px;
 }
+
+/* Voice Analyzer Pod */
+.voice-status-strip {
+  display: flex; align-items: center; gap: 8px; padding: 9px 12px; margin-bottom: 12px;
+  border-radius: 12px; font-size: 0.66rem; color: var(--on-surface-variant);
+  background: var(--surface-container-lowest); border: 1px solid var(--outline-variant);
+}
+.voice-status-strip.strip-live { border-color: rgba(74, 222, 128, 0.45); color: var(--success); }
+.voice-status-strip.strip-file { border-color: rgba(103, 232, 249, 0.45); color: var(--cyan); }
+.voice-status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--outline); }
+.voice-status-strip.strip-live .voice-status-dot { background: var(--success); box-shadow: 0 0 8px var(--success); }
+.voice-status-strip.strip-file .voice-status-dot { background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
+.voice-status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.voice-scope-wrap {
+  position: relative; border-radius: 16px; overflow: hidden;
+  background: var(--surface-container-lowest); border: 1px solid var(--outline-variant);
+  margin-bottom: 14px;
+}
+#voiceCanvas { width: 100%; height: 84px; display: block; }
+.voice-level-badge {
+  position: absolute; top: 8px; right: 10px; padding: 3px 9px;
+  border-radius: var(--radius-pill); font-size: 0.58rem; font-weight: 700;
+  background: rgba(14, 14, 14, 0.78); border: 1px solid var(--outline-variant);
+  color: var(--on-surface-variant);
+}
+.voice-level-badge.level-active { border-color: rgba(103, 232, 249, 0.5); color: var(--cyan); }
+
+.voice-metrics-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.voice-metrics-grid .metric-val { font-size: 0.98rem; }

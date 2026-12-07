@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """
-Computer Vision Distress Monitor
---------------------------------
+Multimodal Distress Monitor (Computer Vision + Voice Analyzer)
+--------------------------------------------------------------
 Responsibilities:
   1. Serves the web monitoring dashboard & dataset recording UI.
   2. Runs real-time facial expression, blink, and temple-ROI scanning via webcam.
-  3. Logs labeled multimodal vision feature datasets (CSV) for training distress models.
+  3. Runs real-time voice loudness, pitch, frequency, and pattern analysis via microphone.
+  4. Logs synchronized vision + voice feature datasets (CSV) for training distress models.
 """
 
+import base64
 import os
 import sys
+import tempfile
 import time
 import threading
 import cv2
 from flask import Flask, Response, jsonify, render_template, request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audio_monitor import AudioMonitor
 from vision_tracker import VisionTracker
 from dataset_logger import DatasetLogger
 
@@ -23,6 +27,8 @@ app = Flask(__name__, static_folder="static", template_folder="templates")
 
 config = {
     "camera_index": 0,
+    "audio_device_index": None,
+    "auto_start_server_mic": True,
 }
 
 system_state = {
@@ -47,6 +53,7 @@ system_state = {
 
 state_lock = threading.RLock()
 vision_tracker = VisionTracker(camera_index=config["camera_index"])
+audio_monitor = AudioMonitor()
 dataset_logger = DatasetLogger()
 
 
@@ -82,6 +89,7 @@ def vision_ai_thread():
             system_state["blink_duration"] = telemetry.get("blink_duration", 0.0)
             snapshot = dict(system_state)
 
+        snapshot.update(audio_monitor.get_state())
         dataset_logger.record_sample(snapshot)
 
         try:
@@ -122,7 +130,7 @@ def video_feed_subject():
 @app.route("/api/telemetry")
 def get_telemetry():
     with state_lock:
-        return jsonify({
+        payload = {
             "face_detected": system_state["face_detected"],
             "current_gaze": system_state["current_gaze"],
             "gaze_ratio": system_state["gaze_ratio"],
@@ -141,7 +149,68 @@ def get_telemetry():
             "head_tilt_deg": system_state["head_tilt_deg"],
             "recording": dataset_logger.get_status(),
             "config": config,
-        })
+        }
+    payload.update(audio_monitor.get_state())
+    return jsonify(payload)
+
+
+# --- AUDIO / VOICE ANALYZER ROUTES ---
+
+@app.route("/api/audio/mic/start", methods=["POST"])
+def start_microphone():
+    data = request.json or {}
+    dev_idx = data.get("device_index", config.get("audio_device_index"))
+    ok, msg = audio_monitor.start_server_mic(device_index=dev_idx)
+    if ok:
+        return jsonify({"status": "ok", "mode": "SERVER_MIC", "message": msg, "audio": audio_monitor.get_state()})
+    return jsonify({
+        "status": "fallback",
+        "mode": "BROWSER_MIC_REQUIRED",
+        "message": msg,
+        "audio": audio_monitor.get_state(),
+    })
+
+
+@app.route("/api/audio/mic/stop", methods=["POST"])
+def stop_microphone():
+    audio_monitor.stop_mic()
+    return jsonify({"status": "ok", "audio": audio_monitor.get_state()})
+
+
+@app.route("/api/audio/chunk", methods=["POST"])
+def ingest_audio_chunk():
+    data = request.json or {}
+    b64_payload = data.get("pcm16_b64")
+    if not b64_payload:
+        return jsonify({"status": "error", "message": "Missing pcm16_b64"}), 400
+    try:
+        raw_bytes = base64.b64decode(b64_payload)
+        sample_rate = int(data.get("sample_rate", 16000))
+    except Exception as exc:
+        return jsonify({"status": "error", "message": f"Invalid audio chunk: {exc}"}), 400
+
+    audio_monitor.push_pcm16_bytes(raw_bytes, sample_rate=sample_rate)
+    return jsonify({"status": "ok"})
+
+
+@app.route("/api/audio/analyze_file", methods=["POST"])
+def analyze_uploaded_audio():
+    uploaded = request.files.get("file")
+    if uploaded is None or not uploaded.filename:
+        return jsonify({"status": "error", "message": "No audio file uploaded"}), 400
+
+    safe_name = os.path.basename(uploaded.filename)
+    _, ext = os.path.splitext(safe_name)
+    suffix = ext.lower() if ext else ".wav"
+
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = os.path.join(tmpdir, f"upload{suffix}")
+            uploaded.save(tmp_path)
+            state = audio_monitor.analyze_file(tmp_path, display_name=safe_name)
+        return jsonify({"status": "ok", "audio": state})
+    except Exception as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
 
 
 @app.route("/api/calibration/reset", methods=["POST"])
@@ -192,13 +261,17 @@ def list_recordings():
 
 
 def start_background_workers():
+    if config.get("auto_start_server_mic", True):
+        ok, msg = audio_monitor.start_server_mic(device_index=config.get("audio_device_index"))
+        print(f"[Audio] {msg}" if ok else f"[Audio] {msg} (Browser Mic & WAV upload ready)")
     threading.Thread(target=vision_ai_thread, daemon=True).start()
+    threading.Thread(target=audio_monitor.run_worker, daemon=True).start()
 
 
 if __name__ == "__main__":
     start_background_workers()
     print("=" * 64)
-    print("DISTRESS MONITOR (COMPUTER VISION)")
+    print("DISTRESS MONITOR (COMPUTER VISION + VOICE ANALYZER)")
     print("Monitor Dashboard : http://127.0.0.1:5000")
     print("Dataset Output    : ./data/*.csv")
     print("=" * 64)

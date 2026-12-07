@@ -1,0 +1,11 @@
+numpy>=1.24.0
+scipy>=1.11.0
+
+# Optional: Live microphone capture
+sounddevice>=0.4.6
+
+# Optional: Non-WAV audio formats (.mp3, .ogg, .m4a, .flac)
+soundfile>=0.12.1
+
+# Optional: Diagnostic waveform/pitch/spectrum/pattern plots
+matplotlib>=3.7.0

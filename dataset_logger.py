@@ -2,8 +2,8 @@
 """
 Dataset Logger for Distress Detection Training
 ----------------------------------------------
-Logs synchronized facial expression, movement, and eye/blink feature samples
-into timestamped CSV files inside ./data/.
+Logs synchronized computer vision and microphone voice features into
+timestamped CSV files inside ./data/.
 """
 
 import csv
@@ -32,11 +32,31 @@ CSV_COLUMNS = [
     "blink_rate_per_min",
     "gaze",
     "gaze_ratio",
+    "audio_source",
+    "audio_sound_detected",
+    "voice_loudness_score",
+    "voice_active_dbfs",
+    "voice_peak_dbfs",
+    "voice_loudness_label",
+    "voice_has_pitch",
+    "voice_pitch_hz",
+    "voice_pitch_trend",
+    "voice_pitch_clarity",
+    "voice_dominant_freq_hz",
+    "voice_spectral_centroid_hz",
+    "voice_spectral_flatness",
+    "voice_zcr_mean",
+    "voice_activity_pct",
+    "voice_burst_count",
+    "voice_cadence_rate",
+    "voice_jitter_pct",
+    "voice_shimmer_pct",
+    "voice_cadence_label",
 ]
 
 
 class DatasetLogger:
-    """Thread-safe CSV recorder for labeled facial & movement feature sequences."""
+    """Thread-safe CSV recorder for labeled multimodal vision & voice sequences."""
 
     def __init__(self, data_dir=None, sample_hz=15.0):
         base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -114,6 +134,8 @@ class DatasetLogger:
             row["face_detected"] = int(bool(state_snapshot.get("face_detected", False)))
             row["blink_active"] = int(bool(state_snapshot.get("blink_active", False)))
             row["gaze"] = state_snapshot.get("gaze", state_snapshot.get("current_gaze", ""))
+            row["audio_sound_detected"] = int(bool(state_snapshot.get("audio_sound_detected", False)))
+            row["voice_has_pitch"] = int(bool(state_snapshot.get("voice_has_pitch", False)))
 
             self._writer.writerow(row)
             self.sample_count += 1

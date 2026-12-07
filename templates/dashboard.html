@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Distress Monitor — Computer Vision Scanner</title>
-  <meta name="description" content="Computer vision facial expression, movement scanner, and distress dataset recorder.">
+  <title>Distress Monitor — Vision &amp; Voice Analyzer</title>
+  <meta name="description" content="Computer vision facial expression, movement scanner, voice analyzer, and distress dataset recorder.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Libre+Caslon+Text:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -18,7 +18,7 @@
       <div class="brand-monogram">DM</div>
       <div class="brand-copy">
         <h1 class="brand-title">Distress Monitor</h1>
-        <p class="brand-spec">FACIAL EXPRESSION &amp; MOVEMENT SCANNER &bull; DISTRESS MONITOR</p>
+        <p class="brand-spec">COMPUTER VISION &amp; VOICE ANALYZER &bull; DISTRESS MONITOR</p>
       </div>
     </div>
 
@@ -27,6 +27,11 @@
         <span class="pill-dot" id="dot-face-status"></span>
         <span class="pill-key">FACE SCAN</span>
         <span class="pill-val font-mono" id="val-face-status">SEARCHING</span>
+      </div>
+      <div class="pill-chip">
+        <span class="pill-dot" id="dot-mic-status"></span>
+        <span class="pill-key">MIC / VOICE</span>
+        <span class="pill-val font-mono" id="val-mic-status">STANDBY</span>
       </div>
       <div class="pill-chip">
         <span class="pill-dot" id="dot-rec-status"></span>
@@ -101,10 +106,58 @@
 
     </section>
 
-    <!-- RIGHT SECONDARY COLUMN (5 cols): Distress Dataset Recorder -->
+    <!-- RIGHT SECONDARY COLUMN (5 cols): Voice Analyzer + Dataset Recorder -->
     <section class="cockpit-secondary">
 
-      <!-- Pod 2: Distress Training Dataset Recorder -->
+      <!-- Pod 2: Microphone & Voice Analyzer -->
+      <div class="bento-pod voice-pod">
+        <div class="pod-header">
+          <div class="pod-title-group">
+            <span class="pod-badge">Acoustic Telemetry &middot; Voice Analyzer</span>
+            <h2 class="pod-heading">Voice &amp; Sound Monitor</h2>
+          </div>
+          <div class="header-action-group">
+            <button class="pill-btn font-mono" id="btn-toggle-mic">START MIC</button>
+            <button class="pill-btn font-mono" id="btn-upload-audio" title="Analyze a WAV or audio file">TEST AUDIO</button>
+            <input type="file" id="input-audio-file" accept=".wav,.mp3,.ogg,.m4a,.flac,audio/*" hidden>
+          </div>
+        </div>
+
+        <div class="voice-status-strip font-mono" id="voice-status-strip">
+          <span class="voice-status-dot" id="voice-status-dot"></span>
+          <span class="voice-status-text" id="voice-status-text">Microphone standby. Start mic or analyze a WAV file.</span>
+        </div>
+
+        <div class="voice-scope-wrap">
+          <canvas id="voiceCanvas" width="600" height="84"></canvas>
+          <span class="voice-level-badge font-mono" id="voice-level-tag">SILENT</span>
+        </div>
+
+        <div class="voice-metrics-grid">
+          <div class="metric-tile">
+            <span class="metric-label font-mono">LOUDNESS</span>
+            <span class="metric-val font-mono" id="val-voice-loudness">Silent</span>
+            <span class="metric-sub font-mono" id="val-voice-dbfs">-100.0 dBFS &middot; 0/100</span>
+          </div>
+          <div class="metric-tile">
+            <span class="metric-label font-mono">PITCH (F0)</span>
+            <span class="metric-val font-mono" id="val-voice-pitch">Unvoiced</span>
+            <span class="metric-sub font-mono" id="val-voice-pitch-sub">Trend: Not Applicable</span>
+          </div>
+          <div class="metric-tile">
+            <span class="metric-label font-mono">FREQUENCY</span>
+            <span class="metric-val font-mono" id="val-voice-freq">0 Hz</span>
+            <span class="metric-sub font-mono" id="val-voice-freq-sub">Centroid 0 Hz</span>
+          </div>
+          <div class="metric-tile">
+            <span class="metric-label font-mono">VOICE PATTERN</span>
+            <span class="metric-val font-mono" id="val-voice-cadence">None</span>
+            <span class="metric-sub font-mono" id="val-voice-pattern-sub">Jitter 0.0% &middot; 0 bursts</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pod 3: Distress Training Dataset Recorder -->
       <div class="bento-pod recorder-pod">
         <div class="pod-header">
           <div class="pod-title-group">
@@ -125,13 +178,13 @@
             <button class="label-chip font-mono" data-label="pain_grimace">pain_grimace</button>
           </div>
           <div class="custom-label-row">
-            <input type="text" id="input-custom-label" class="obsidian-input font-mono" placeholder="Custom label (e.g. restlessness)">
+            <input type="text" id="input-custom-label" class="obsidian-input font-mono" placeholder="Custom label (e.g. moaning_distress)">
             <button class="pill-btn font-mono" id="btn-apply-label">SET LABEL</button>
           </div>
         </div>
 
         <div class="recorder-files-strip font-mono" id="rec-files-strip">
-          <span class="rec-status-msg" id="rec-status-msg">Ready to record facial expression &amp; movement features into ./data/</span>
+          <span class="rec-status-msg" id="rec-status-msg">Ready to record synchronized vision + voice features into ./data/</span>
         </div>
       </div>
 
