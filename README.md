@@ -7,8 +7,9 @@ Multimodal monitoring & dataset capture focused on non-verbal pain and discomfor
 
 ## Structure
 
-- `run.py` / `app.py` — Flask monitor hub, webcam expression/movement scanner, audio APIs, and CSV dataset logger
-- `vision_tracker.py` — YuNet (+ optional MediaPipe) eye/blink, mouth geometry, brow furrow, head tilt, and temple ROI motion extractor
+- `run.py` / `app.py` — Flask monitor hub, webcam expression/movement scanner, YOLO hand gesture detection, audio APIs, and CSV dataset logger
+- `vision_tracker.py` — YuNet (+ optional MediaPipe) eye/blink, mouth geometry, brow furrow, head tilt, body motion, and temple ROI motion extractor
+- `hand_gesture_detector.py` — Standalone & embeddable real-time YOLO hand gesture detector (`models/hagrid-sample-30k-384p-yolox_tiny.onnx` via OpenCV DNN, with optional Ultralytics `.pt` fallback)
 - `audio_monitor.py` — Rolling-window live mic (browser Web Audio or optional `sounddevice`) and audio-file coordinator
 - `voice_analyzer/` — Standalone acoustic analyzer for loudness, YIN pitch ($F_0$), spectral profile, and cadence/MFCC voice patterns
 - `dataset_logger.py` — Writes synchronized vision + voice CSV rows to `data/`
@@ -17,8 +18,14 @@ Multimodal monitoring & dataset capture focused on non-verbal pain and discomfor
 ## Quick Start
 
 ```bash
-cd distress_monitor
+cd distress-monitor
 python run.py
+```
+
+Or run real-time YOLO hand gesture detection standalone:
+
+```bash
+python hand_gesture_detector.py --camera 0
 ```
 
 Open:

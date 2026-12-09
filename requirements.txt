@@ -2,8 +2,12 @@ flask>=3.0.0
 numpy>=1.26.0
 scipy>=1.11.0
 opencv-python-headless>=4.8.0
+pillow>=10.0.0
 pandas>=2.0.0
 scikit-learn>=1.4.0
+
+# Optional: Ultralytics PyTorch YOLO weights (.pt) fallback for hand_gesture_detector.py
+# ultralytics>=8.0.0
 
 # Optional: native server-side microphone & compressed audio decoding
 # (Browser live microphone and .wav uploads work without these)

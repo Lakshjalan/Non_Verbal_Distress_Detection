@@ -35,6 +35,10 @@ class VisionTracker:
     def __init__(self, camera_index=0, model_path=None, mp_model_path=None):
         self.camera_index = camera_index
         self.cap = None
+        self._last_camera_attempt = 0.0
+        self._camera_retry_interval = 4.0
+        self._camera_warned = False
+        self._read_fail_count = 0
 
         base_dir = os.path.dirname(os.path.abspath(__file__))
         if model_path is None:
@@ -59,16 +63,21 @@ class VisionTracker:
         self.gaze_ratio = 0.50
         self.face_detected = False
 
-        # Adaptive open-eye contrast calibration
-        self.calibration_samples_required = 30
+        # Adaptive open-eye openness/contrast calibration
+        self.calibration_samples_required = 25
         self.calibration_samples = []
         self.calibration_complete = False
-        self.open_baseline_contrast = 28.0
-        self.close_ratio = 0.65
-        self.open_ratio = 0.80
-        self.contrast_close_thresh = 18.0
-        self.contrast_open_thresh = 23.0
+        self.open_baseline_contrast = 35.0
+        self.close_ratio = 0.60
+        self.open_ratio = 0.74
+        self.contrast_close_thresh = 21.0
+        self.contrast_open_thresh = 26.0
         self.last_raw_contrast = 0.0
+        self.smoothed_openness = 35.0
+        self.eye_openness_ratio = 1.0
+        self.eye_squeeze_score = 0.0
+        self.baseline_periorbital_energy = 0.0
+        self._periorbital_cal_samples = []
 
         # Geometric EAR thresholds (used when MediaPipe is available)
         self.ear_close_thresh = 0.21
@@ -79,7 +88,7 @@ class VisionTracker:
         # Multi-frame blink state machine
         self.blink_consecutive_frames_req = 2
         self.open_consecutive_frames_req = 2
-        self.min_intentional_blink_sec = 0.10
+        self.min_intentional_blink_sec = 0.06
         self.blink_debounce_sec = 0.08
 
         self.raw_closed_frames = 0
@@ -94,6 +103,7 @@ class VisionTracker:
         self._prev_left_temple_patch = None
         self._prev_right_temple_patch = None
         self._prev_brow_patch = None
+        self._prev_nose_patch = None
 
         self.mouth_width_ratio = 0.0
         self.mouth_asymmetry = 0.0
@@ -103,15 +113,38 @@ class VisionTracker:
         self.right_temple_motion = 0.0
         self.temple_motion_score = 0.0
         self.brow_furrow_score = 0.0
+        self.nose_wrinkle_score = 0.0
         self.blink_rate_per_min = 0.0
+        self._last_face_time = 0.0
+
+        # Body movement state (restlessness, sudden jerks, guarding)
+        self._prev_body_patch = None
+        self._calm_body_patch = None
+        self._calm_body_samples = []
+        self._prev_face_center = None
+        self._body_motion_ema = 1.0
+        self._body_motion_hist = deque()
+        self.body_motion_score = 0.0
+        self.body_restlessness = 0.0
+        self.body_jerk = 0.0
+        self.body_guarding = 0.0
+        self.body_state = "CALM"
+        self.frame_brightness = 120.0
+        self.last_raw_frame = None
 
     def reset_calibration(self):
-        """Resets open-eye contrast calibration baseline and temple ROI history."""
+        """Resets open-eye openness calibration baseline and temple ROI history."""
         self.calibration_samples = []
+        self._periorbital_cal_samples = []
         self.calibration_complete = False
-        self.open_baseline_contrast = 28.0
-        self.contrast_close_thresh = max(10.0, self.open_baseline_contrast * self.close_ratio)
-        self.contrast_open_thresh = max(14.0, self.open_baseline_contrast * self.open_ratio)
+        self.open_baseline_contrast = 35.0
+        self.baseline_periorbital_energy = 0.0
+        self.contrast_close_thresh = max(3.0, self.open_baseline_contrast * self.close_ratio)
+        self.contrast_open_thresh = max(4.0, self.open_baseline_contrast * self.open_ratio)
+        self.smoothed_openness = self.open_baseline_contrast
+        self.eye_openness_ratio = 1.0
+        self.eye_squeeze_score = 0.0
+        self.nose_wrinkle_score = 0.0
         self.raw_closed_frames = 0
         self.raw_open_frames = 0
         self.is_eye_closed = False
@@ -120,30 +153,54 @@ class VisionTracker:
         self._prev_left_temple_patch = None
         self._prev_right_temple_patch = None
         self._prev_brow_patch = None
+        self._prev_nose_patch = None
+        self._prev_body_patch = None
+        self._calm_body_patch = None
+        self._calm_body_samples = []
+        self._prev_face_center = None
+        self._body_motion_ema = 1.0
+        self._body_motion_hist.clear()
+        self.body_motion_score = 0.0
+        self.body_restlessness = 0.0
+        self.body_jerk = 0.0
+        self.body_guarding = 0.0
+        self.body_state = "CALM"
+        self.last_raw_frame = None
         print("[AI] VisionTracker calibration reset.")
 
-    def _update_calibration(self, raw_contrast):
-        """Collects open-eye contrast samples and adapts thresholds to lighting."""
+    def _update_calibration(self, raw_openness, periorbital_energy=None):
+        """Collects open-eye openness samples and adapts thresholds to lighting."""
         if self.calibration_complete:
-            if not self.is_eye_closed and raw_contrast >= self.contrast_open_thresh:
-                self.open_baseline_contrast = 0.98 * self.open_baseline_contrast + 0.02 * raw_contrast
-                self.contrast_close_thresh = max(10.0, self.open_baseline_contrast * self.close_ratio)
+            if not self.is_eye_closed and raw_openness >= self.contrast_open_thresh:
+                self.open_baseline_contrast = 0.98 * self.open_baseline_contrast + 0.02 * raw_openness
+                self.contrast_close_thresh = max(3.0, self.open_baseline_contrast * self.close_ratio)
                 self.contrast_open_thresh = max(
-                    self.contrast_close_thresh + 3.0,
+                    self.contrast_close_thresh + 1.5,
                     self.open_baseline_contrast * self.open_ratio,
                 )
+                if periorbital_energy is not None and self.baseline_periorbital_energy > 0:
+                    self.baseline_periorbital_energy = (
+                        0.98 * self.baseline_periorbital_energy + 0.02 * periorbital_energy
+                    )
             return
 
-        self.calibration_samples.append(raw_contrast)
+        self.calibration_samples.append(raw_openness)
+        if periorbital_energy is not None:
+            self._periorbital_cal_samples.append(periorbital_energy)
+
         if len(self.calibration_samples) >= self.calibration_samples_required:
             sorted_samples = sorted(self.calibration_samples)
-            median_val = sorted_samples[len(sorted_samples) // 2]
-            self.open_baseline_contrast = max(20.0, float(median_val))
-            self.contrast_close_thresh = max(10.0, round(self.open_baseline_contrast * self.close_ratio, 1))
+            # 70th percentile resists occasional natural blinks during calibration
+            open_ref = sorted_samples[int(len(sorted_samples) * 0.70)]
+            self.open_baseline_contrast = max(5.0, float(open_ref))
+            self.contrast_close_thresh = max(3.0, round(self.open_baseline_contrast * self.close_ratio, 2))
             self.contrast_open_thresh = max(
-                self.contrast_close_thresh + 3.0,
-                round(self.open_baseline_contrast * self.open_ratio, 1),
+                self.contrast_close_thresh + 1.5,
+                round(self.open_baseline_contrast * self.open_ratio, 2),
             )
+            if self._periorbital_cal_samples:
+                s_peri = sorted(self._periorbital_cal_samples)
+                self.baseline_periorbital_energy = max(1.0, float(s_peri[len(s_peri) // 2]))
             self.calibration_complete = True
             print(
                 f"[AI] Calibration complete. Open Baseline: {self.open_baseline_contrast:.1f}, "
@@ -156,7 +213,7 @@ class VisionTracker:
             try:
                 self.detector = cv2.FaceDetectorYN.create(
                     self.model_path, "", (320, 240),
-                    score_threshold=0.6, nms_threshold=0.3, top_k=1
+                    score_threshold=0.48, nms_threshold=0.3, top_k=1
                 )
                 print("[AI] YuNet Deep Learning Face & Expression AI Initialized.")
             except Exception as e:
@@ -225,21 +282,139 @@ class VisionTracker:
             return 0.0
         return float(np.mean(np.abs(curr_patch - prev_patch)))
 
-    def start_camera(self):
-        try:
-            self.cap = cv2.VideoCapture(self.camera_index)
-            if not self.cap.isOpened():
-                self.cap = None
-                return False
-            return True
-        except Exception:
-            self.cap = None
+    @staticmethod
+    def _analyze_eye_roi(gray_frame, ex, ey, iod, head_tilt_deg):
+        """
+        Extracts a tilt- and scale-normalized eye patch anchored at (ex, ey) and computes:
+          - pupil frame coordinates (px, py)
+          - horizontal gaze ratio in [0.0, 1.0]
+          - lighting-invariant eye openness score (iris aperture + sclera contrast)
+          - periorbital corner crease energy (for eye-squeeze detection)
+          - eye ROI polygon corners for HUD rendering
+        """
+        pw, ph = 48, 24
+        roi_w = max(16.0, 0.42 * iod)
+        scale = pw / roi_w
+
+        M = cv2.getRotationMatrix2D((float(ex), float(ey)), float(head_tilt_deg), float(scale))
+        M[0, 2] += (pw * 0.5 - float(ex))
+        M[1, 2] += (ph * 0.5 - float(ey))
+
+        patch = cv2.warpAffine(
+            gray_frame, M, (pw, ph),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        ).astype(np.float32)
+
+        # Weighted dark centroid inside inner eye aperture (avoids eyebrow & corner shadows)
+        inner_blur = cv2.GaussianBlur(patch[5:19, 9:39], (5, 5), 0)
+        p65 = float(np.percentile(inner_blur, 65))
+        weights = np.clip(p65 - inner_blur, 0.0, None) ** 2
+        w_sum = float(np.sum(weights))
+        if w_sum > 1e-3:
+            ys, xs = np.mgrid[0:inner_blur.shape[0], 0:inner_blur.shape[1]]
+            cx = float(np.sum(xs * weights) / w_sum)
+            cy = float(np.sum(ys * weights) / w_sum)
+        else:
+            _, _, min_loc, _ = cv2.minMaxLoc(inner_blur)
+            cx, cy = float(min_loc[0]), float(min_loc[1])
+
+        pupil_px = 9.0 + cx
+        pupil_py = 5.0 + cy
+        eye_ratio = float(np.clip(cx / max(1.0, inner_blur.shape[1] - 1.0), 0.0, 1.0))
+
+        # Map pupil & ROI box corners back to frame coordinates
+        M_inv = cv2.invertAffineTransform(M)
+        pupil_x = int(round(M_inv[0, 0] * pupil_px + M_inv[0, 1] * pupil_py + M_inv[0, 2]))
+        pupil_y = int(round(M_inv[1, 0] * pupil_px + M_inv[1, 1] * pupil_py + M_inv[1, 2]))
+
+        corners_patch = np.array([[0.0, 0.0], [pw, 0.0], [pw, ph], [0.0, ph]], dtype=np.float32)
+        corners_frame = (corners_patch @ M_inv[:, :2].T) + M_inv[:, 2]
+        roi_poly = np.round(corners_frame).astype(np.int32)
+
+        # Cue 1: Vertical iris aperture (depth * vertical span of dark iris below upper lid)
+        c0 = max(6, int(round(pupil_px)) - 7)
+        c1 = min(42, c0 + 14)
+        vert_prof = np.mean(patch[:, c0:c1], axis=1)
+        lid_ref = max(
+            float(np.percentile(np.concatenate([vert_prof[:3], vert_prof[-3:]]), 75)),
+            25.0,
+        )
+        dark_depth = np.clip(lid_ref - vert_prof[4:20], 0.0, None)
+        aperture_score = (float(np.mean(dark_depth)) / lid_ref) * 100.0
+
+        # Cue 2: Sclera-iris contrast normalized by local eyelid skin brightness
+        skin_ref = max(
+            float(np.percentile(np.concatenate([patch[0:3, 6:42].ravel(), patch[21:24, 6:42].ravel()]), 70)),
+            25.0,
+        )
+        mid_band = patch[5:19, 8:40]
+        sclera_contrast = (
+            (float(np.percentile(mid_band, 90)) - float(np.percentile(mid_band, 15))) / skin_ref
+        ) * 100.0
+
+        raw_openness = 0.55 * aperture_score + 0.45 * sclera_contrast
+
+        # Periorbital corner wrinkle/crease energy (rises when squinting/squeezing eyes)
+        gx_l = cv2.Sobel(patch[4:20, 0:9], cv2.CV_32F, 1, 0, ksize=3)
+        gy_l = cv2.Sobel(patch[4:20, 0:9], cv2.CV_32F, 0, 1, ksize=3)
+        gx_r = cv2.Sobel(patch[4:20, 39:48], cv2.CV_32F, 1, 0, ksize=3)
+        gy_r = cv2.Sobel(patch[4:20, 39:48], cv2.CV_32F, 0, 1, ksize=3)
+        corner_grad = (
+            float(np.mean(np.abs(gx_l) + np.abs(gy_l)))
+            + float(np.mean(np.abs(gx_r) + np.abs(gy_r)))
+        ) * 0.5
+        periorbital_energy = (corner_grad / skin_ref) * 100.0
+
+        return {
+            "pupil_xy": (pupil_x, pupil_y),
+            "eye_ratio": eye_ratio,
+            "raw_openness": raw_openness,
+            "periorbital_energy": periorbital_energy,
+            "roi_poly": roi_poly,
+        }
+
+    def start_camera(self, force=False):
+        now = time.time()
+        if not force and (now - self._last_camera_attempt) < self._camera_retry_interval:
             return False
+        self._last_camera_attempt = now
+
+        backends = [cv2.CAP_ANY, cv2.CAP_MSMF, cv2.CAP_DSHOW] if os.name == "nt" else [cv2.CAP_ANY]
+        for api in backends:
+            cap = None
+            try:
+                cap = cv2.VideoCapture(self.camera_index, api)
+                if cap is not None and cap.isOpened():
+                    self.cap = cap
+                    self._camera_warned = False
+                    self._read_fail_count = 0
+                    return True
+                if cap is not None:
+                    cap.release()
+            except Exception:
+                if cap is not None:
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+
+        self.cap = None
+        if not self._camera_warned:
+            print(f"[WARN] Camera index {self.camera_index} unavailable; using standby preview and retrying every {self._camera_retry_interval:.0f}s.")
+            self._camera_warned = True
+        return False
 
     def release(self):
-        if self.cap and self.cap.isOpened():
-            self.cap.release()
+        if self.cap is not None:
+            try:
+                if self.cap.isOpened():
+                    self.cap.release()
+            except Exception:
+                pass
             self.cap = None
+        self._last_camera_attempt = 0.0
+        self._read_fail_count = 0
 
     def process_frame(self, frame=None):
         """Processes a webcam frame and returns (annotated_frame, telemetry_dict)."""
@@ -252,11 +427,18 @@ class VisionTracker:
 
             ret, frame = self.cap.read()
             if not ret or frame is None:
+                self._read_fail_count += 1
+                if self._read_fail_count >= 10:
+                    self.release()
+                    self._last_camera_attempt = now
                 return self._generate_synthetic_subject(now)
+            self._read_fail_count = 0
 
         frame = cv2.flip(frame, 1)
+        self.last_raw_frame = frame.copy()
         h, w, _ = frame.shape
         gray_full = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        self.frame_brightness = float(np.mean(gray_full))
 
         if self.detector is None:
             return self._generate_synthetic_subject(now)
@@ -264,9 +446,12 @@ class VisionTracker:
         self.detector.setInputSize((w, h))
         _, faces = self.detector.detect(frame)
 
-        raw_contrast = None
+        raw_openness = None
+        face_box_for_body = None
+        face_jump_norm = 0.0
         if faces is not None and len(faces) > 0:
             self.face_detected = True
+            self._last_face_time = now
             face = faces[0]
             fx, fy, fw, fh = int(face[0]), int(face[1]), int(face[2]), int(face[3])
 
@@ -290,6 +475,10 @@ class VisionTracker:
 
             # Scale-invariant expression metrics
             iod = max(12.0, math.hypot(le_x - re_x, le_y - re_y))
+            face_box_for_body = (fx, fy, fw, fh)
+            if self._prev_face_center is not None:
+                face_jump_norm = math.hypot(nose_x - self._prev_face_center[0], nose_y - self._prev_face_center[1]) / iod
+            self._prev_face_center = (nose_x, nose_y)
             mouth_w = math.hypot(lm_x - rm_x, lm_y - rm_y)
             mouth_asym = abs(lm_y - rm_y)
             mouth_mid_y = (lm_y + rm_y) / 2.0
@@ -346,31 +535,57 @@ class VisionTracker:
                 self.brow_furrow_score = 0.7 * self.brow_furrow_score + 0.3 * (furrow_energy * 0.4 + brow_motion)
                 self._prev_brow_patch = brow_patch
 
+            # Nose-bridge / nasolabial wrinkle ROI (nose wrinkling & upper-lip raise)
+            nose_patch, nose_box = self._extract_norm_patch(
+                gray_full,
+                nose_x - 0.34 * iod, eye_mid_y + 0.08 * iod,
+                nose_x + 0.34 * iod, nose_y + 0.14 * iod,
+            )
+            if nose_box is not None:
+                cv2.rectangle(frame, (nose_box[0], nose_box[1]), (nose_box[2], nose_box[3]), (244, 114, 182), 1)
+                sobel_y_nose = cv2.Sobel(nose_patch, cv2.CV_32F, 0, 1, ksize=3)
+                sobel_x_nose = cv2.Sobel(nose_patch, cv2.CV_32F, 1, 0, ksize=3)
+                wrinkle_energy = float(np.mean(np.abs(sobel_y_nose) * 0.7 + np.abs(sobel_x_nose) * 0.3))
+                nose_motion = self._patch_motion(self._prev_nose_patch, nose_patch)
+                self.nose_wrinkle_score = 0.7 * self.nose_wrinkle_score + 0.3 * (wrinkle_energy * 0.4 + nose_motion)
+                self._prev_nose_patch = nose_patch
+
             self.temple_motion_score = (self.left_temple_motion + self.right_temple_motion) / 2.0
 
-            # Eye ROI & pupil / contrast extraction
+            # Scale- & tilt-normalized Eye ROI + pupil + openness + squeeze extraction
             eye_ratios = []
-            eye_contrasts = []
+            eye_openness_vals = []
+            peri_energies = []
             for (ex, ey) in [(re_x, re_y), (le_x, le_y)]:
-                cv2.circle(frame, (ex, ey), 4, (0, 255, 255), -1)
-                pad_w, pad_h = 24, 16
-                x1, y1 = max(0, ex - pad_w), max(0, ey - pad_h)
-                x2, y2 = min(w, ex + pad_w), min(h, ey + pad_h)
-                if x2 > x1 and y2 > y1:
-                    gray_patch = gray_full[y1:y2, x1:x2]
-                    min_val, _, min_loc, _ = cv2.minMaxLoc(gray_patch)
-                    pupil_x = x1 + min_loc[0]
-                    pupil_y = y1 + min_loc[1]
-                    cv2.circle(frame, (pupil_x, pupil_y), 3, (0, 0, 255), -1)
+                cv2.circle(frame, (ex, ey), 3, (0, 255, 255), -1)
+                eye_info = self._analyze_eye_roi(gray_full, ex, ey, iod, self.head_tilt_deg)
+                cv2.polylines(frame, [eye_info["roi_poly"]], True, (0, 220, 255), 1)
+                px, py = eye_info["pupil_xy"]
+                if 0 <= px < w and 0 <= py < h:
+                    cv2.circle(frame, (px, py), 3, (0, 0, 255), -1)
 
-                    eye_ratios.append((pupil_x - x1) / float(x2 - x1))
-                    avg_intensity = float(np.mean(gray_patch))
-                    eye_contrasts.append(avg_intensity - float(min_val))
+                eye_ratios.append(eye_info["eye_ratio"])
+                eye_openness_vals.append(eye_info["raw_openness"])
+                peri_energies.append(eye_info["periorbital_energy"])
 
-            if eye_contrasts:
-                raw_contrast = sum(eye_contrasts) / len(eye_contrasts)
-                self.last_raw_contrast = raw_contrast
-                self._update_calibration(raw_contrast)
+            if eye_openness_vals:
+                raw_openness = sum(eye_openness_vals) / len(eye_openness_vals)
+                avg_peri = sum(peri_energies) / len(peri_energies)
+                self.last_raw_contrast = raw_openness
+                if len(self.calibration_samples) == 0:
+                    self.smoothed_openness = raw_openness
+                else:
+                    self.smoothed_openness = 0.30 * self.smoothed_openness + 0.70 * raw_openness
+                self._update_calibration(raw_openness, periorbital_energy=avg_peri)
+                self.eye_openness_ratio = self.smoothed_openness / max(1.0, self.open_baseline_contrast)
+
+                narrow_comp = float(np.clip((0.84 - self.eye_openness_ratio) / 0.34, 0.0, 1.0))
+                wrinkle_boost = 0.0
+                if self.baseline_periorbital_energy > 0:
+                    wrinkle_ratio = avg_peri / self.baseline_periorbital_energy
+                    wrinkle_boost = float(np.clip((wrinkle_ratio - 1.15) / 0.5, 0.0, 0.35))
+                duration_boost = 0.25 if (self.is_eye_closed and self.current_blink_duration >= 0.35) else 0.0
+                self.eye_squeeze_score = float(np.clip(0.75 * narrow_comp + wrinkle_boost + duration_boost, 0.0, 1.0))
 
             if eye_ratios and not self.is_eye_closed:
                 avg_eye_ratio = sum(eye_ratios) / len(eye_ratios)
@@ -396,9 +611,12 @@ class VisionTracker:
         else:
             self.face_detected = False
             self.current_gaze = "CENTER"
+            self.eye_squeeze_score = 0.0
             self._prev_left_temple_patch = None
             self._prev_right_temple_patch = None
             self._prev_brow_patch = None
+            self._prev_nose_patch = None
+            self._prev_face_center = None
 
         # Optional MediaPipe geometric EAR
         ear_detected = False
@@ -414,7 +632,7 @@ class VisionTracker:
                     left_pts = [(landmarks[idx].x * w, landmarks[idx].y * h) for idx in self.LEFT_EYE_INDICES]
                     avg_ear = (self.calculate_ear(right_pts) + self.calculate_ear(left_pts)) / 2.0
                     self.current_ear = avg_ear
-                    self.smoothed_ear = 0.65 * self.smoothed_ear + 0.35 * avg_ear
+                    self.smoothed_ear = 0.40 * self.smoothed_ear + 0.60 * avg_ear
                     ear_detected = True
                     for pt in right_pts + left_pts:
                         cv2.circle(frame, (int(pt[0]), int(pt[1])), 1, (0, 255, 180), -1)
@@ -426,9 +644,9 @@ class VisionTracker:
         if ear_detected and avg_ear is not None:
             thresh = self.ear_open_thresh if self.is_eye_closed else self.ear_close_thresh
             frame_is_closed = self.smoothed_ear < thresh
-        elif raw_contrast is not None:
+        elif raw_openness is not None:
             thresh = self.contrast_open_thresh if self.is_eye_closed else self.contrast_close_thresh
-            frame_is_closed = raw_contrast < thresh
+            frame_is_closed = self.smoothed_openness < thresh
 
         # Multi-frame blink state machine
         if frame_is_closed is True:
@@ -468,9 +686,29 @@ class VisionTracker:
         self.blink_rate_per_min = float(len(self._blink_timestamps))
         self.blink_detected = self.is_eye_closed
 
+        effective_ear = (
+            self.smoothed_ear
+            if ear_detected
+            else (float(np.clip(0.30 * self.eye_openness_ratio, 0.05, 0.45)) if self.face_detected else 0.0)
+        )
+
+        # --- BODY MOVEMENT DETECTION (restlessness, sudden jerks, guarding) ---
+        self._update_body_movement(frame, gray_full, face_box_for_body, face_jump_norm, now)
+
         # Draw clean diagnostic HUD on frame
-        eye_state_str = "CLOSED" if self.is_eye_closed else "OPEN"
-        eye_col = (0, 120, 255) if self.is_eye_closed else (0, 255, 160)
+        if self.eye_squeeze_score >= 0.65 and self.is_eye_closed and self.current_blink_duration >= 0.35:
+            eye_state_str = "SQUEEZED"
+            eye_col = (0, 80, 255)
+        elif self.is_eye_closed:
+            eye_state_str = "CLOSED"
+            eye_col = (0, 120, 255)
+        elif self.eye_squeeze_score >= 0.45:
+            eye_state_str = "SQUINTING"
+            eye_col = (0, 200, 255)
+        else:
+            eye_state_str = "OPEN"
+            eye_col = (0, 255, 160)
+
         cal_status = "CALIBRATED" if self.calibration_complete else f"CAL {len(self.calibration_samples)}/{self.calibration_samples_required}"
         cv2.putText(frame, f"EYE: {eye_state_str} | GAZE: {self.current_gaze}", (16, 26),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.58, eye_col, 2)
@@ -478,36 +716,138 @@ class VisionTracker:
                     (16, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (103, 232, 249), 1)
         cv2.putText(frame, f"MOUTH RATIO: {self.mouth_width_ratio:.2f} | ASYM: {self.mouth_asymmetry:.2f}",
                     (16, 72), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (210, 210, 220), 1)
-        cv2.putText(frame, f"STATUS: {cal_status} | BLINKS/MIN: {int(self.blink_rate_per_min)}",
+        cv2.putText(frame, f"STATUS: {cal_status} | BLINKS/MIN: {int(self.blink_rate_per_min)} | SQUEEZE: {self.eye_squeeze_score:.2f}",
                     (16, 94), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (170, 190, 200), 1)
+        body_col = (0, 120, 255) if self.body_state != "CALM" else (140, 175, 190)
+        cv2.putText(frame, f"BODY: {self.body_state} (M:{self.body_motion_score:.1f} J:{self.body_jerk:.2f} G:{self.body_guarding:.2f})",
+                    (16, 114), cv2.FONT_HERSHEY_SIMPLEX, 0.44, body_col, 1)
 
         if self.blink_detected:
-            cv2.putText(frame, f"BLINK ({self.current_blink_duration:.2f}s)", (16, 122),
+            cv2.putText(frame, f"BLINK ({self.current_blink_duration:.2f}s)", (16, 136),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.58, (167, 139, 250), 2)
 
         disp_dur = self.current_blink_duration if self.is_eye_closed else self.last_completed_blink_duration
         return frame, {
+            "camera_connected": True,
+            "frame_brightness": round(float(self.frame_brightness), 1),
             "gaze": self.current_gaze,
             "gaze_ratio": round(float(self.gaze_ratio), 3),
             "blink": self.blink_detected,
             "blink_duration": round(float(disp_dur), 3),
             "face_detected": self.face_detected,
-            "ear": round(float(self.smoothed_ear if ear_detected else 0.0), 3),
+            "ear": round(float(effective_ear), 3),
             "eye_contrast": round(float(self.last_raw_contrast), 2),
+            "eye_openness": round(float(self.eye_openness_ratio), 3),
+            "eye_squeeze": round(float(self.eye_squeeze_score), 3),
+            "eye_state": eye_state_str,
             "blink_rate_per_min": round(float(self.blink_rate_per_min), 1),
             "temple_motion": round(float(self.temple_motion_score), 3),
             "left_temple_motion": round(float(self.left_temple_motion), 3),
             "right_temple_motion": round(float(self.right_temple_motion), 3),
             "brow_furrow": round(float(self.brow_furrow_score), 3),
+            "nose_wrinkle": round(float(self.nose_wrinkle_score), 3),
             "mouth_width_ratio": round(float(self.mouth_width_ratio), 3),
             "mouth_asymmetry": round(float(self.mouth_asymmetry), 3),
             "mouth_nose_ratio": round(float(self.mouth_nose_ratio), 3),
             "head_tilt_deg": round(float(self.head_tilt_deg), 2),
+            "body_motion": round(float(self.body_motion_score), 3),
+            "body_restlessness": round(float(self.body_restlessness), 3),
+            "body_jerk": round(float(self.body_jerk), 3),
+            "body_guarding": round(float(self.body_guarding), 3),
+            "body_state": self.body_state,
             "timestamp": now,
         }
 
+    def _update_body_movement(self, frame, gray_full, face_box, face_jump_norm, now):
+        """Tracks upper-body restlessness, sudden jerks, and asymmetric guarding posture."""
+        h, w = gray_full.shape
+        if face_box is not None:
+            fx, fy, fw, fh = face_box
+            bx1 = max(0, int(fx - 1.15 * fw))
+            bx2 = min(w, int(fx + 2.15 * fw))
+            by1 = min(h - 1, int(fy + 1.05 * fh))
+            by2 = h
+        else:
+            bx1, by1, bx2, by2 = int(w * 0.12), int(h * 0.25), int(w * 0.88), h
+
+        if (bx2 - bx1) < 24 or (by2 - by1) < 24:
+            self.body_motion_score = 0.85 * self.body_motion_score
+            self.body_restlessness = 0.90 * self.body_restlessness
+            self.body_jerk = 0.90 * self.body_jerk
+            self.body_guarding = 0.90 * self.body_guarding
+            self.body_state = "CALM"
+            return
+
+        body_patch, body_box = self._extract_norm_patch(gray_full, bx1, by1, bx2, by2, size=(64, 48))
+        if body_patch is None:
+            return
+
+        raw_motion = self._patch_motion(self._prev_body_patch, body_patch)
+        self._prev_body_patch = body_patch
+
+        # Learn calm body posture template during initial calibration frames
+        if self._calm_body_patch is None:
+            if raw_motion < 3.5:
+                self._calm_body_samples.append(body_patch)
+                if len(self._calm_body_samples) >= 15:
+                    self._calm_body_patch = np.median(np.stack(self._calm_body_samples, axis=0), axis=0).astype(np.float32)
+        elif raw_motion < 1.8 and self.body_guarding < 0.25:
+            self._calm_body_patch = 0.99 * self._calm_body_patch + 0.01 * body_patch
+
+        combined_motion = raw_motion + face_jump_norm * 14.0
+        self.body_motion_score = 0.60 * self.body_motion_score + 0.40 * combined_motion
+
+        # 1. Sudden jerk (sharp motion or head-position spike relative to baseline)
+        jerk_thresh = max(6.8, 3.0 * max(1.5, self._body_motion_ema))
+        instant_jerk = 0.0
+        if raw_motion > jerk_thresh or face_jump_norm > 0.25:
+            instant_jerk = float(np.clip(max((raw_motion - jerk_thresh) / 6.0, (face_jump_norm - 0.20) / 0.30), 0.35, 1.0))
+        self.body_jerk = max(self.body_jerk * 0.92, instant_jerk)
+        if raw_motion < jerk_thresh:
+            self._body_motion_ema = 0.92 * self._body_motion_ema + 0.08 * raw_motion
+
+        # 2. Restlessness (sustained fidgeting/shifting over rolling 3.5s window)
+        self._body_motion_hist.append((now, combined_motion))
+        while self._body_motion_hist and (now - self._body_motion_hist[0][0]) > 3.5:
+            self._body_motion_hist.popleft()
+        if len(self._body_motion_hist) >= 6:
+            vals = [v for _, v in self._body_motion_hist]
+            mean_m = float(sum(vals) / len(vals))
+            active_frac = float(sum(1 for v in vals if v > 3.0) / len(vals))
+            restless_raw = float(np.clip(((mean_m - 2.2) / 4.2) * 0.65 + max(0.0, active_frac - 0.25) * 0.85, 0.0, 1.0))
+            self.body_restlessness = 0.70 * self.body_restlessness + 0.30 * restless_raw
+        else:
+            self.body_restlessness = 0.85 * self.body_restlessness
+
+        # 3. Guarding (sustained asymmetric posture shift / clutching while holding still)
+        guard_raw = 0.0
+        if self._calm_body_patch is not None and face_box is not None:
+            left_diff = float(np.mean(np.abs(body_patch[:, :32] - self._calm_body_patch[:, :32])))
+            right_diff = float(np.mean(np.abs(body_patch[:, 32:] - self._calm_body_patch[:, 32:])))
+            asym_shift = abs(left_diff - right_diff)
+            if asym_shift > 7.5 and raw_motion < 2.6:
+                guard_raw = float(np.clip((asym_shift - 7.5) / 10.0, 0.0, 1.0))
+        self.body_guarding = 0.85 * self.body_guarding + 0.15 * guard_raw
+
+        if self.body_jerk >= 0.55:
+            self.body_state = "SUDDEN JERK"
+            box_col = (0, 90, 255)
+        elif self.body_guarding >= 0.45:
+            self.body_state = "GUARDING"
+            box_col = (0, 190, 255)
+        elif self.body_restlessness >= 0.42:
+            self.body_state = "RESTLESS"
+            box_col = (0, 200, 255)
+        else:
+            self.body_state = "CALM"
+            box_col = (90, 115, 130)
+
+        if body_box is not None:
+            cv2.rectangle(frame, (body_box[0], body_box[1]), (body_box[2], body_box[3]), box_col, 1)
+
     def _generate_synthetic_subject(self, now):
         """Generates a synthetic face preview when no physical webcam is available."""
+        self.last_raw_frame = None
         frame = np.zeros((360, 480, 3), dtype=np.uint8)
         frame[:, :] = (16, 18, 24)
 
@@ -532,6 +872,8 @@ class VisionTracker:
                     cv2.FONT_HERSHEY_SIMPLEX, 0.44, (130, 145, 160), 1)
 
         return frame, {
+            "camera_connected": False,
+            "frame_brightness": 0.0,
             "gaze": sim_gaze,
             "gaze_ratio": round(0.50 + (offset_x / 50.0), 3),
             "blink": False,
@@ -539,14 +881,23 @@ class VisionTracker:
             "face_detected": False,
             "ear": 0.0,
             "eye_contrast": 0.0,
+            "eye_openness": 1.0,
+            "eye_squeeze": 0.0,
+            "eye_state": "NO_FACE",
             "blink_rate_per_min": 0.0,
             "temple_motion": 0.0,
             "left_temple_motion": 0.0,
             "right_temple_motion": 0.0,
             "brow_furrow": 0.0,
+            "nose_wrinkle": 0.0,
             "mouth_width_ratio": 0.0,
             "mouth_asymmetry": 0.0,
             "mouth_nose_ratio": 0.0,
             "head_tilt_deg": 0.0,
+            "body_motion": 0.0,
+            "body_restlessness": 0.0,
+            "body_jerk": 0.0,
+            "body_guarding": 0.0,
+            "body_state": "NO_CAM",
             "timestamp": now,
         }
